@@ -29,10 +29,22 @@ func parseArguments(_ argv: [String]) -> (profile: String?, forceGui: Bool) {
 // works. The path stays thin: no window, no menu bar icon.
 @MainActor
 func launchDirect(_ store: Store, name: String) async -> Int32 {
-    if store.find(name) == nil {
-        store.config.profiles.append(ProfileEntry(name: name, dir: store.defaultDir(for: name)))
+    var index = store.config.profiles.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })
+    if index == nil {
+        if let problem = ProfileValidation.nameProblem(name) {
+            FileHandle.standardError.write(Data((problem.description + "\n").utf8))
+            return 1
+        }
+        // A renamed profile keeps its folder, so a shortcut made under the old name still finds
+        // it by folder instead of starting an empty profile beside it.
+        let dir = Paths.normalize(store.defaultDir(for: name))
+        index = store.config.profiles.firstIndex(where: { !$0.isStock && Paths.normalize($0.dir) == dir })
     }
-    guard let i = store.config.profiles.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else { return 1 }
+    if index == nil {
+        store.config.profiles.append(ProfileEntry(name: name, dir: store.defaultDir(for: name)))
+        index = store.config.profiles.count - 1
+    }
+    guard let i = index else { return 1 }
 
     let app = ClaudeApp.resolve(store.config)
     let tracker = RunningTracker()

@@ -132,6 +132,9 @@ final class ManagerModel {
 
     func update(_ p: ProfileEntry) {
         guard let i = store.index(of: p.id) else { return }
+        if store.config.profiles[i].name.caseInsensitiveCompare(p.name) != .orderedSame {
+            store.forget(store.config.profiles[i].name)
+        }
         store.config.profiles[i] = p
         save()
     }
@@ -140,6 +143,19 @@ final class ManagerModel {
         guard let i = store.index(of: id) else { return }
         let p = store.config.profiles[i]
         if moveFolderToBin && !p.isStock && FileManager.default.fileExists(atPath: p.dir) {
+            // Checked again here, not only when the folder was chosen: an older or hand-edited
+            // config can point a profile at a folder that holds other data.
+            if let problem = ProfileValidation.folderProblem(p.dir, excluding: p.id, in: profiles,
+                                                             root: store.root.path) {
+                notice = Notice(title: "Folder kept",
+                                message: "The folder was not moved to the Bin.\n\n\(problem.description)")
+                return
+            }
+            if isRunning(p) {
+                notice = Notice(title: "Profile is open",
+                                message: "Quit the Claude window of \"\(p.name)\" first, then remove it. Its folder is still in use.")
+                return
+            }
             do {
                 // The Bin, never a hard delete - a profile folder holds real history.
                 try FileManager.default.trashItem(at: URL(fileURLWithPath: p.dir), resultingItemURL: nil)
@@ -149,6 +165,7 @@ final class ManagerModel {
             }
         }
         store.config.profiles.remove(at: i)
+        store.forget(p.name)
         if selection == id { selection = store.config.profiles.first?.id }
         save()
     }

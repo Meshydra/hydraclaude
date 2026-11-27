@@ -103,7 +103,9 @@ saving never reorders the file:
 ```
 
 Same rules as Windows: every key is optional, writes are atomic, a file that fails to parse is
-copied aside as `hydraclaude.json.bad` and never blocks a launch, and the first run adopts any
+copied aside as `hydraclaude.json.bad-<date-time>` and never blocks a launch, each save merges in
+what other HydraClaude processes saved, renaming keeps the data folder, a `~` in a hand-edited
+`dir` is expanded, and the first run adopts any
 folders already in `ClaudeProfiles`. The Mac replaces the Windows package keys with
 `bundleIdentifier` and `appPathOverride`.
 

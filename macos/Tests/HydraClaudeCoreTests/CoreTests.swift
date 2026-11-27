@@ -146,8 +146,39 @@ private func tempRoot() throws -> URL {
 
         let store = Store.load(root: root)
         #expect(store.config.profiles.map(\.name) == ["Default"])
-        let bad = try String(contentsOf: url.appendingPathExtension("bad"), encoding: .utf8)
+        let copies = try FileManager.default.contentsOfDirectory(atPath: root.path)
+            .filter { $0.hasPrefix("hydraclaude.json.bad-") }
+        #expect(copies.count == 1)
+        let bad = try String(contentsOf: root.appendingPathComponent(copies[0]), encoding: .utf8)
         #expect(bad == "{ not json")
+    }
+
+    @Test func saveKeepsWhatAnotherProcessAdded() throws {
+        let root = try tempRoot()
+        let manager = Store.load(root: root)
+        try manager.save()
+
+        // A desktop shortcut loads, adds a profile and saves while the manager stays open.
+        let shortcut = Store.load(root: root)
+        shortcut.config.profiles.append(ProfileEntry(name: "New", dir: "/x/New", lastLaunched: "2026-11-27T00:00:00Z"))
+        try shortcut.save()
+
+        manager.config.profiles.append(ProfileEntry(name: "Gone", dir: "/x/Gone"))
+        try manager.save()
+        manager.config.profiles.removeAll { $0.name == "Gone" }
+        manager.forget("Gone")
+        try manager.save()
+
+        let names = Store.load(root: root).config.profiles.map(\.name)
+        #expect(names.contains("New"))
+        #expect(!names.contains("Gone"))
+    }
+
+    @Test func tildeInHandEditedDirIsExpanded() throws {
+        let root = try tempRoot()
+        try Data(#"{"profiles":[{"name":"T","dir":"~/x"}]}"#.utf8).write(to: root.appendingPathComponent("hydraclaude.json"))
+        let store = Store.load(root: root)
+        #expect(store.config.profiles[0].dir == FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("x").path)
     }
 
     @Test func missingKeysTakeDefaults() throws {
@@ -204,6 +235,24 @@ private func tempRoot() throws -> URL {
         #expect(ProfileValidation.check(name: "New", dir: "", useStock: true, editing: nil, in: existing) == nil)
     }
 
+    @Test func namesThatBreakFoldersOrShortcutsAreRejected() {
+        for bad in [".", "..", "-work", "a\nb", "a\u{0}b"] {
+            #expect(ProfileValidation.nameProblem(bad) == .badName, "\(bad.debugDescription)")
+        }
+        #expect(ProfileValidation.nameProblem("Client A") == nil)
+    }
+
+    @Test func foldersThatHoldOtherDataAreRejected() {
+        let root = "/tmp/hc"
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let dangerous = ["/", root, home, home + "/Library", home + "/Library/Application Support",
+                         Store.stockDir, Store.stockDir + "/x", "/tmp/hc/Work/sub", "/tmp"]
+        for dir in dangerous {
+            #expect(ProfileValidation.folderProblem(dir, excluding: nil, in: existing, root: root) != nil, "\(dir)")
+        }
+        #expect(ProfileValidation.folderProblem("/tmp/hc/Client", excluding: nil, in: existing, root: root) == nil)
+    }
+
     @Test func editingDoesNotClashWithItself() {
         let work = existing[1]
         #expect(ProfileValidation.check(name: "Work", dir: work.dir, useStock: false, editing: work.id, in: existing) == nil)
@@ -215,6 +264,13 @@ private func tempRoot() throws -> URL {
         let s = Shortcuts.script(executable: "/Users/me/Applications/HydraClaude.app/Contents/MacOS/HydraClaude",
                                  profile: "Bob's $(rm -rf ~)")
         #expect(s.contains(#"exec '/Users/me/Applications/HydraClaude.app/Contents/MacOS/HydraClaude' 'Bob'\''s $(rm -rf ~)'"#))
+    }
+
+    @Test func lineBreakInNameCannotEscapeIntoACommand() {
+        let s = Shortcuts.script(executable: "/bin/echo", profile: "x\ntouch /tmp/pwned")
+        // The only place the name appears is inside the quoted exec argument.
+        #expect(s.contains("exec '/bin/echo' 'x\ntouch /tmp/pwned'"))
+        #expect(s.components(separatedBy: "touch /tmp/pwned").count == 2)
     }
 
     @Test func createsARunnableBundle() throws {

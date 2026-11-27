@@ -13,6 +13,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -59,6 +60,7 @@ namespace HydraClaude
             FitToContent();
 
             Theme.Changed += delegate { BeginInvoke((Action)ApplyTheme); };
+            if (Demo.OpenNew) Shown += delegate { BeginInvoke((Action)NewProfile); };
 
             // Only poll while the window is on screen; in the tray the app costs nothing.
             _poll = new System.Windows.Forms.Timer { Interval = 3000 };
@@ -243,6 +245,8 @@ namespace HydraClaude
             ShowInTaskbar = true;
             WindowState = FormWindowState.Normal;
             Activate();
+            _store.Refresh();
+            RebuildRows();
             BeginScan(true);
         }
 
@@ -313,7 +317,7 @@ namespace HydraClaude
             switch (keyData)
             {
                 case Keys.Escape: HideToTray(); return true;
-                case Keys.F5: Reload(true); return true;
+                case Keys.F5: _store.Refresh(); Reload(true); return true;
                 case Keys.F2: EditSelected(); return true;
                 case Keys.Delete: RemoveSelected(); return true;
                 case Keys.Control | Keys.N: NewProfile(); return true;
@@ -392,7 +396,9 @@ namespace HydraClaude
                     BeginInvoke((Action)delegate
                     {
                         _scanning = false;
-                        if (changed) RebuildRows();
+                        // A forced scan always redraws: the first one can finish before the
+                        // window exists, and its result would otherwise never be shown.
+                        if (changed || force) RebuildRows();
                     });
                 }
                 catch { _scanning = false; }
@@ -468,18 +474,42 @@ namespace HydraClaude
             if (_list.Selected == null) return;
             var p = _list.Selected.Entry;
 
+            if (p.IsStock && _store.Config.Profiles.Count(x => x.IsStock) == 1)
+            {
+                Alert("This entry stays",
+                    "\"" + p.Name + "\" opens the normal Claude install, so it cannot be removed. "
+                    + "You can rename it with Edit.");
+                return;
+            }
+
             using (var dlg = new RemoveDialog(p))
             {
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
 
                 if (dlg.DeleteFiles && !p.IsStock && Directory.Exists(p.Dir))
                 {
+                    // Checked again here, not only when the folder was chosen: an older or
+                    // hand-edited config can point a profile at a folder that holds other data.
+                    var unsafeDir = Store.CheckDir(p.Dir, p, _store.Config.Profiles);
+                    if (unsafeDir != null)
+                    {
+                        Alert("Folder kept", "The folder was not sent to the Recycle Bin.\n\n" + unsafeDir);
+                        return;
+                    }
+                    if (RunningScan.Scan().Contains(RunningScan.Normalize(p.Dir)))
+                    {
+                        Alert("Profile is open", "Close the Claude window of \"" + p.Name
+                            + "\" first, then remove it. Its folder is still in use.");
+                        return;
+                    }
                     try
                     {
                         // Recycle Bin, never a hard delete - a profile folder holds real history.
+                        // AllDialogs so Windows asks before a folder too big for the Bin is
+                        // deleted for good, instead of doing it silently.
                         Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(
                             p.Dir,
-                            Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
+                            Microsoft.VisualBasic.FileIO.UIOption.AllDialogs,
                             Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
                     }
                     catch (Exception ex)
@@ -491,6 +521,7 @@ namespace HydraClaude
                 }
 
                 _store.Config.Profiles.Remove(p);
+                _store.Forget(p.Name);
                 SaveQuietly();
                 RebuildRows();
             }
@@ -651,6 +682,7 @@ namespace HydraClaude
         readonly ProfileEntry _p;
         readonly Store _store;
         readonly string _originalName;
+        readonly bool _isNew;
 
         TextBox _name, _dir, _args;
         CheckBox _stock;
@@ -662,7 +694,7 @@ namespace HydraClaude
         public ProfileDialog(ProfileEntry p, Store store, bool isNew)
             : base(isNew ? "New profile" : "Edit profile", 540, isNew ? 230 : 262)
         {
-            _p = p; _store = store; _originalName = p.Name;
+            _p = p; _store = store; _originalName = p.Name; _isNew = isNew;
 
             Caption("Name", 20, 22, 100, false);
             _name = Field(130, 18, 390, p.Name);
@@ -729,11 +761,12 @@ namespace HydraClaude
             _dir.ForeColor = UseStock ? Theme.P.TextMuted : Theme.P.Text;
         }
 
-        // While the folder is still the default for the old name, follow the name as it's typed
-        // - one less thing to keep in your head (cognitive load: offload it).
+        // For a new profile, while the folder is still the default, follow the name as it's
+        // typed - one less thing to keep in your head (cognitive load: offload it). An existing
+        // profile keeps its folder on rename, or its login and history would seem to vanish.
         void SyncDefaultDir()
         {
-            if (UseStock) return;
+            if (UseStock || !_isNew) return;
             var currentDefault = Store.DefaultDirFor(_originalName ?? "");
             if (string.IsNullOrEmpty(_dir.Text)
                 || string.Equals(_dir.Text, currentDefault, StringComparison.OrdinalIgnoreCase)
@@ -759,9 +792,8 @@ namespace HydraClaude
         bool Commit()
         {
             var name = _name.Text.Trim();
-            if (name.Length == 0) return Fail("Give the profile a name.");
-            if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-                return Fail("A profile name cannot contain \\ / : * ? \" < > |");
+            var badName = Store.CheckName(name);
+            if (badName != null) return Fail(badName);
 
             var clash = _store.Find(name);
             if (clash != null && clash != _p)
@@ -772,21 +804,16 @@ namespace HydraClaude
             {
                 if (dir.Length == 0)
                     return Fail("Choose a data folder, or tick the stock data folder box.");
-                try { dir = Path.GetFullPath(dir); }
-                catch { return Fail("\"" + dir + "\" is not a valid folder path."); }
-
-                var taken = _store.Config.Profiles.FirstOrDefault(
-                    x => x != _p && !x.IsStock
-                      && string.Equals(RunningScan.Normalize(x.Dir), RunningScan.Normalize(dir),
-                                       StringComparison.OrdinalIgnoreCase));
-                if (taken != null)
-                    return Fail("That folder already belongs to the \"" + taken.Name
-                              + "\" profile. Two profiles cannot share one folder.");
+                var badDir = Store.CheckDir(dir, _p, _store.Config.Profiles);
+                if (badDir != null) return Fail(badDir);
+                dir = Path.GetFullPath(dir);
 
                 try { Directory.CreateDirectory(dir); }
                 catch (Exception ex) { return Fail("Could not create " + dir + "\n\n" + ex.Message); }
             }
 
+            if (!_isNew && !string.Equals(name, _originalName, StringComparison.OrdinalIgnoreCase))
+                _store.Forget(_originalName);
             _p.Name = name;
             _p.Dir = dir;
             _p.ExtraArgs = _args.Text.Trim();
@@ -931,12 +958,37 @@ namespace HydraClaude
 
         static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetCurrentPackageFullName(ref int length, StringBuilder name);
+
+        // True when this process inherited a package identity, which happens when it is started
+        // from inside Claude (a Claude Code terminal, say). Windows then redirects any folder it
+        // creates under %LOCALAPPDATA% into Claude's package cache, which an uninstall deletes.
+        static bool InsidePackage()
+        {
+            const int APPMODEL_ERROR_NO_PACKAGE = 15700;
+            int len = 0;
+            try { return GetCurrentPackageFullName(ref len, null) != APPMODEL_ERROR_NO_PACKAGE; }
+            catch { return false; }     // Windows 7: no package API, so no packages either
+        }
+
         [STAThread]
         public static int Main(string[] args)
         {
+            if (args.Length == 1 && args[0] == "--selftest") return SelfTest.Run();
+
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+
+            if (InsidePackage())
+            {
+                MessageBox.Show("HydraClaude was started from inside the Claude app, so Windows would "
+                    + "keep new profile folders inside Claude's own package, where uninstalling Claude "
+                    + "deletes them.\n\nStart HydraClaude from the Start menu, the desktop or File Explorer instead.",
+                    "HydraClaude", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return 1;
+            }
 
             string profileArg = null;
             bool forceGui = false;
@@ -964,7 +1016,7 @@ namespace HydraClaude
             bool fresh;
             using (var single = new Mutex(true, "HydraClaude.Manager." + Environment.UserName, out fresh))
             {
-                if (!fresh)
+                if (!fresh && !Demo.On)     // a demo window runs beside the real manager
                 {
                     // Already parked in the tray - wake that one instead of starting a second.
                     PostMessage(HWND_BROADCAST, MainForm.ShowMessage, IntPtr.Zero, IntPtr.Zero);
@@ -982,6 +1034,20 @@ namespace HydraClaude
         static int LaunchDirect(Store store, string name)
         {
             var p = store.Find(name);
+            if (p == null)
+            {
+                var badName = Store.CheckName(name);
+                if (badName != null)
+                {
+                    MessageBox.Show(badName, "Claude - " + name, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return 1;
+                }
+                // A renamed profile keeps its folder, so a shortcut made under the old name
+                // still finds it by folder instead of starting an empty profile beside it.
+                var dir = RunningScan.Normalize(Store.DefaultDirFor(name));
+                p = store.Config.Profiles.FirstOrDefault(x => !x.IsStock
+                    && string.Equals(RunningScan.Normalize(x.Dir), dir, StringComparison.OrdinalIgnoreCase));
+            }
             if (p == null)
             {
                 p = new ProfileEntry

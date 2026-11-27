@@ -78,10 +78,11 @@ struct ProfileSheet: View {
         }
     }
 
-    // While the folder is still the default for the old name, follow the name as it's typed -
-    // one less thing to keep in your head.
+    // For a new profile, while the folder is still the default, follow the name as it's typed -
+    // one less thing to keep in your head. An existing profile keeps its folder on rename, or
+    // its login and history would seem to vanish.
     private func syncDefaultDir(oldName: String, newName: String) {
-        if useStock { return }
+        if useStock || editing != nil { return }
         let store = model.store
         let oldDefault = store.defaultDir(for: oldName.trimmingCharacters(in: .whitespaces))
         let underRoot = dir.hasPrefix(store.root.path) && !FileManager.default.fileExists(atPath: dir)
@@ -102,7 +103,8 @@ struct ProfileSheet: View {
 
     private func commit() {
         if let issue = ProfileValidation.check(name: name, dir: dir, useStock: useStock,
-                                               editing: editing?.id, in: model.profiles) {
+                                               editing: editing?.id, in: model.profiles,
+                                               root: model.store.root.path) {
             problem = issue.description
             return
         }

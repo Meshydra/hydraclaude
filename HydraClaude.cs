@@ -27,6 +27,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 using System.Xml;
 
@@ -58,6 +59,51 @@ namespace HydraClaude
         [DataMember(Name = "profiles", Order = 4)] public List<ProfileEntry> Profiles;
     }
 
+    // HYDRACLAUDE_DEMO=1 shows four made-up profiles under a made-up user folder, saves nothing
+    // and launches nothing: for README screenshots that must not show anyone's real profiles.
+    // HYDRACLAUDE_DEMO=new also opens the New profile dialog.
+    public static class Demo
+    {
+        static readonly string Mode = Environment.GetEnvironmentVariable("HYDRACLAUDE_DEMO");
+        public static bool On { get { return !string.IsNullOrEmpty(Mode); } }
+        public static bool OpenNew { get { return Mode == "new"; } }
+
+        public const string Home = @"C:\Users\you";
+
+        public static HydraConfig Config()
+        {
+            Func<string, string, double, ProfileEntry> p = (name, dir, hoursAgo) => new ProfileEntry
+            {
+                Name = name, Dir = dir, ExtraArgs = "",
+                LastLaunched = hoursAgo < 0 ? "" : DateTime.Now.AddHours(-hoursAgo).ToUniversalTime()
+                    .ToString("o", CultureInfo.InvariantCulture),
+            };
+            return new HydraConfig
+            {
+                Schema = 1,
+                PackageFamilyName = Packaging.DefaultFamily,
+                AumidOverride = "",
+                TrayHintShown = true,
+                Profiles = new List<ProfileEntry>
+                {
+                    p("Default", "", 0.5),
+                    p("Work", Path.Combine(Store.Root, "Work"), 1),
+                    p("Personal", Path.Combine(Store.Root, "Personal"), 30),
+                    p("Side project", Path.Combine(Store.Root, "Side project"), -1),
+                },
+            };
+        }
+
+        public static HashSet<string> Running()
+        {
+            return new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                RunningScan.Normalize(Store.StockDir),
+                RunningScan.Normalize(Path.Combine(Store.Root, "Work")),
+            };
+        }
+    }
+
     public class Store
     {
         public HydraConfig Config;
@@ -66,7 +112,7 @@ namespace HydraClaude
         {
             get
             {
-                return Path.Combine(
+                return Demo.On ? Demo.Home + @"\AppData\Local\ClaudeProfiles" : Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "ClaudeProfiles");
             }
@@ -81,38 +127,66 @@ namespace HydraClaude
         {
             get
             {
-                return Path.Combine(
+                return Demo.On ? Demo.Home + @"\AppData\Roaming\Claude" : Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Claude");
             }
         }
 
         public static string DefaultDirFor(string name) { return Path.Combine(Root, name); }
 
+        // Names of profiles this process removed or renamed, so a merge with the file on disk
+        // does not bring them back.
+        readonly HashSet<string> _forgotten = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        public void Forget(string name) { if (!string.IsNullOrEmpty(name)) _forgotten.Add(name); }
+
+        // Null when there is no config yet. A file that is only locked for a moment (another
+        // HydraClaude saving it) is retried, and one that stays locked throws, so it is never
+        // mistaken for a corrupt file and seeded over.
+        static HydraConfig Read()
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    if (!File.Exists(ConfigPath)) return null;
+                    using (var fs = File.OpenRead(ConfigPath))
+                        return (HydraConfig)new DataContractJsonSerializer(typeof(HydraConfig)).ReadObject(fs);
+                }
+                catch (IOException)
+                {
+                    if (attempt == 5) throw;
+                    Thread.Sleep(150);
+                }
+            }
+        }
+
         public static Store Load()
         {
             var store = new Store();
-            try
-            {
-                if (File.Exists(ConfigPath))
-                {
-                    using (var fs = File.OpenRead(ConfigPath))
-                    {
-                        var ser = new DataContractJsonSerializer(typeof(HydraConfig));
-                        store.Config = (HydraConfig)ser.ReadObject(fs);
-                    }
-                }
-            }
+            if (Demo.On) { store.Config = Demo.Config(); return store; }
+            try { store.Config = Read(); }
+            catch (IOException) { throw; }
             catch
             {
                 // A corrupt config must never block a launch: keep the bad file for inspection
-                // and carry on with a freshly seeded one.
-                try { File.Copy(ConfigPath, ConfigPath + ".bad", true); }
+                // (a new copy each time, so a second failure cannot overwrite the first) and
+                // carry on with a freshly seeded one.
+                try { File.Copy(ConfigPath, ConfigPath + ".bad-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"), true); }
                 catch { }
                 store.Config = null;
             }
 
             if (store.Config == null) store.Config = Seed();
             if (store.Config.Profiles == null) store.Config.Profiles = new List<ProfileEntry>();
+            store.Config.Profiles.RemoveAll(p => p == null || string.IsNullOrEmpty(p.Name));
+            // The stock entry is always there (README), so bring it back if it went missing.
+            if (!store.Config.Profiles.Any(p => p.IsStock))
+                store.Config.Profiles.Insert(0, new ProfileEntry
+                {
+                    Name = store.Find("Default") == null ? "Default" : "Default (stock)",
+                    Dir = "", ExtraArgs = "", LastLaunched = "",
+                });
             if (string.IsNullOrEmpty(store.Config.PackageFamilyName))
                 store.Config.PackageFamilyName = Packaging.DefaultFamily;
             store.Config.Schema = 1;
@@ -152,8 +226,97 @@ namespace HydraClaude
                 p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
         }
 
+        // Another HydraClaude process (a desktop shortcut) may have saved since this one loaded.
+        // Take in the profiles it added and the newest launch times, so neither side wipes the
+        // other's changes.
+        // shortcut: a profile removed here and re-created by a shortcut while this manager stays
+        // open is dropped again at the next save; fine for one person, revisit if it bites.
+        public static void Merge(HydraConfig mine, HydraConfig disk, ICollection<string> forgotten)
+        {
+            if (disk == null || disk.Profiles == null) return;
+            foreach (var d in disk.Profiles)
+            {
+                if (d == null || string.IsNullOrEmpty(d.Name)) continue;
+                var m = mine.Profiles.FirstOrDefault(
+                    p => string.Equals(p.Name, d.Name, StringComparison.OrdinalIgnoreCase));
+                if (m == null)
+                {
+                    if (!forgotten.Contains(d.Name)) mine.Profiles.Add(d);
+                }
+                else if (string.CompareOrdinal(d.LastLaunched ?? "", m.LastLaunched ?? "") > 0)
+                    m.LastLaunched = d.LastLaunched;
+            }
+        }
+
+        // Pull in what other HydraClaude processes saved. A file that cannot be read is skipped.
+        public void Refresh()
+        {
+            if (Demo.On) return;
+            try { Merge(Config, Read(), _forgotten); }
+            catch { }
+        }
+
+        // Null when the name is usable. A name becomes a folder under Root and a command-line
+        // argument, so it must be a plain folder name that cannot be read as a switch.
+        public static string CheckName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "Give the profile a name.";
+            if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                return "A profile name cannot contain \\ / : * ? \" < > |";
+            if (name.StartsWith("-")) return "A profile name cannot start with a dash.";
+            if (name.EndsWith(".")) return "A profile name cannot end with a dot.";
+            return null;
+        }
+
+        // Null when the folder is safe to give a profile. A profile folder can later be sent to
+        // the Recycle Bin, so it must never be or contain the profiles root, the stock Claude
+        // data, the user's own folders, a whole drive, or another profile's folder.
+        public static string CheckDir(string dir, ProfileEntry self, IEnumerable<ProfileEntry> all)
+        {
+            string full;
+            try { full = RunningScan.Normalize(Path.GetFullPath(dir)); }
+            catch { return "\"" + dir + "\" is not a valid folder path."; }
+
+            var drive = Path.GetPathRoot(full) ?? "";
+            if (full.Length == 0
+                || string.Equals(full, drive.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                return "A whole drive cannot be a profile folder.";
+
+            var guarded = new[]
+            {
+                Root, StockDir,
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            };
+            foreach (var g in guarded)
+                if (SameOrInside(RunningScan.Normalize(g), full))
+                    return "\"" + full + "\" holds other data (" + g + "). Pick a folder of its own.";
+            if (SameOrInside(full, RunningScan.Normalize(StockDir)))
+                return "That folder is inside the stock Claude data folder.";
+
+            foreach (var x in all)
+            {
+                if (x == self || x.IsStock) continue;
+                var other = RunningScan.Normalize(x.Dir);
+                if (SameOrInside(full, other) || SameOrInside(other, full))
+                    return "That folder overlaps the folder of the \"" + x.Name
+                         + "\" profile. Two profiles cannot share one.";
+            }
+            return null;
+        }
+
+        // Both paths already normalised: full, no trailing backslash.
+        static bool SameOrInside(string child, string parent)
+        {
+            return string.Equals(child, parent, StringComparison.OrdinalIgnoreCase)
+                || child.StartsWith(parent + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+
         public void Save()
         {
+            if (Demo.On) return;
+            Refresh();
             Directory.CreateDirectory(Root);
             var tmp = ConfigPath + ".tmp";
             using (var fs = File.Create(tmp))
@@ -347,7 +510,10 @@ namespace HydraClaude
          InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         interface IApplicationActivationManager
         {
-            int ActivateApplication(string appUserModelId, string arguments, int options, out uint processId);
+            [PreserveSig]
+            int ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string appUserModelId,
+                                    [MarshalAs(UnmanagedType.LPWStr)] string arguments,
+                                    int options, out uint processId);
         }
 
         [ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")]
@@ -368,6 +534,7 @@ namespace HydraClaude
         // Returns null on success, or a human-readable error.
         public static string Launch(ProfileEntry p, PackageInfo pkg)
         {
+            if (Demo.On) return null;
             try
             {
                 if (!p.IsStock) Directory.CreateDirectory(p.Dir);
@@ -482,6 +649,12 @@ namespace HydraClaude
         // Returns true when Dirs changed. Safe to call from a background thread.
         public bool Refresh(bool force)
         {
+            if (Demo.On)
+            {
+                if (Dirs.Count > 0) return false;
+                Dirs = Demo.Running();
+                return true;
+            }
             int now;
             try { now = RunningScan.ProcessCount(); }
             catch { return false; }

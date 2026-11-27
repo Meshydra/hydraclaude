@@ -45,6 +45,11 @@ HydraClaude handles both:
 - nothing it owns lives inside the package — the exe, its config and all profile data sit in
   `%LOCALAPPDATA%\ClaudeProfiles`, which an app update never touches.
 
+Start HydraClaude from the Start menu, the desktop or File Explorer, not from a terminal inside
+Claude (Claude Code, say). A process started from inside Claude shares its package identity, and
+Windows then quietly stores any new folder it makes under `%LOCALAPPDATA%` in Claude's package
+cache, which uninstalling or resetting Claude deletes. HydraClaude refuses to run that way.
+
 Result: install it once and forget it. No re-pointing shortcuts after an update.
 
 ## Install
@@ -75,7 +80,7 @@ The window is one card: header, list, footer, and exactly one primary action.
 | --- | --- |
 | **Open profile** (or double-click / <kbd>Enter</kbd>) | Launches Claude with `--user-data-dir` set to that profile's folder |
 | **New profile** | Name, data folder, and any extra Electron args |
-| **Edit** / **Open folder** | Repoint a profile, or open its data folder in Explorer |
+| **Edit** / **Open folder** | Rename or repoint a profile, or open its data folder in Explorer. Renaming keeps the folder, so login and history stay |
 | Right-click a row | The above, plus *Create desktop shortcut* and *Remove* |
 | **Settings** | Package family / AUMID override, with a *Detect now* readout |
 
@@ -86,8 +91,14 @@ notification area.
 Rows marked **Running** already have a window open. That's read from the command lines of the
 live `claude.exe` processes, so it's right even for windows HydraClaude didn't start.
 
-A **Default** entry is always present: it launches with no `--user-data-dir`, i.e. your normal
-installation, whose data lives in `%APPDATA%\Claude`.
+A **Default** entry is always present and can't be removed (you can rename it): it launches with
+no `--user-data-dir`, i.e. your normal installation, whose data lives in `%APPDATA%\Claude`.
+
+Profile names can't start with a dash or end with a dot, and a data folder can't be the profiles
+folder itself, the stock Claude folder, your user or AppData folders, a whole drive, or overlap
+another profile's folder. *Remove* checks this again before it sends a folder to the Recycle Bin,
+won't do it while that profile is open, and lets Windows warn you if the folder is too big for
+the Bin.
 
 ### Notification area
 
@@ -105,7 +116,8 @@ HydraClaude.exe --gui      # force the window even with other args
 ```
 
 An unknown profile name is created on the spot under `%LOCALAPPDATA%\ClaudeProfiles\<name>`, so
-a hand-made shortcut always works. The direct-launch path deliberately touches no UI, no WMI and
+a hand-made shortcut always works. If a profile was renamed, its old shortcut still opens it,
+because the folder `ClaudeProfiles\<old name>` still belongs to that profile. The direct-launch path deliberately touches no UI, no WMI and
 no theme code.
 
 ## Dark mode
@@ -173,6 +185,7 @@ python tools\make_icons.py
 | `Theme.cs` | palette, type scale, Windows light/dark detection, dark title bar |
 | `Controls.cs` | the owner-drawn profile list and button |
 | `HydraClaudeUi.cs` | manager window, tray, dialogs, entry point |
+| `SelfTest.cs` | `HydraClaude.exe --selftest`: checks the name, folder and config-merge rules (exit code 0 = pass) |
 | `tools/make_icons.py` | artwork → the three icons |
 
 ## Config
@@ -193,12 +206,18 @@ python tools\make_icons.py
 }
 ```
 
-Writes are atomic (temp file + `File.Replace`), and a config that fails to parse is moved aside
-as `hydraclaude.json.bad` rather than blocking a launch. On first run the file doesn't exist:
+Writes are atomic (temp file + `File.Replace`). Each save first merges in what other HydraClaude
+processes saved (a shortcut adding a profile while the manager sits in the tray), so neither side
+wipes the other. A config that fails to parse is copied aside as `hydraclaude.json.bad-<date-time>`
+rather than blocking a launch, and one that is only locked for a moment is retried, never reset. On first run the file doesn't exist:
 HydraClaude seeds it from whatever profile folders are already in `%LOCALAPPDATA%\ClaudeProfiles`,
 plus the stock entry.
 
 `HYDRACLAUDE_THEME=light|dark` forces a palette without touching the Windows setting.
+
+`HYDRACLAUDE_DEMO=1` shows four made-up profiles under `C:\Users\you`, saves nothing and launches
+nothing, so screenshots never show real profiles. `tools\screenshots.ps1` uses it to redo the
+pictures in `docs\`.
 
 ## If Claude ever stops launching
 

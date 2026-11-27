@@ -18,10 +18,12 @@ public enum Shortcuts {
         "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
+    // The name appears only inside the quoted exec argument: in a comment, a line break in it
+    // would end the comment and run the rest as a command.
     public static func script(executable: String, profile: String) -> String {
         """
         #!/bin/sh
-        # Created by HydraClaude. Launches the \(shellQuote(profile)) Claude profile.
+        # Created by HydraClaude. Launches one Claude profile.
         exec \(shellQuote(executable)) \(shellQuote(profile))
 
         """

@@ -98,19 +98,33 @@ public final class Store {
         root.appendingPathComponent(name, isDirectory: true).path
     }
 
+    // Names of profiles this process removed or renamed, so a merge with the file on disk does
+    // not bring them back.
+    private var forgotten = Set<String>()
+
+    public func forget(_ name: String) { forgotten.insert(name.lowercased()) }
+
+    static func read(_ url: URL) throws -> HydraConfig? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        var cfg = try JSONDecoder().decode(HydraConfig.self, from: Data(contentsOf: url))
+        // Launcher and the running scan use the path as stored, so a hand-typed ~ is expanded once here.
+        for i in cfg.profiles.indices where cfg.profiles[i].dir.hasPrefix("~") {
+            cfg.profiles[i].dir = (cfg.profiles[i].dir as NSString).expandingTildeInPath
+        }
+        return cfg
+    }
+
     public static func load(root: URL = Store.defaultRoot) -> Store {
         let url = root.appendingPathComponent("hydraclaude.json")
         var config: HydraConfig?
-        if FileManager.default.fileExists(atPath: url.path) {
-            do {
-                config = try JSONDecoder().decode(HydraConfig.self, from: Data(contentsOf: url))
-            } catch {
-                // A corrupt config must never block a launch: keep the bad file for inspection
-                // and carry on with a freshly seeded one.
-                let bad = url.appendingPathExtension("bad")
-                try? FileManager.default.removeItem(at: bad)
-                try? FileManager.default.copyItem(at: url, to: bad)
-            }
+        do {
+            config = try read(url)
+        } catch {
+            // A corrupt config must never block a launch: keep the bad file for inspection (a
+            // new copy each time, so a second failure cannot overwrite the first) and carry on
+            // with a freshly seeded one.
+            let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
+            try? FileManager.default.copyItem(at: url, to: url.appendingPathExtension("bad-\(stamp)"))
         }
 
         var cfg = config ?? seed(root: root)
@@ -119,6 +133,20 @@ public final class Store {
         }
         cfg.schema = 1
         return Store(root: root, config: cfg)
+    }
+
+    // Another HydraClaude process (a desktop shortcut) may have saved since this one loaded.
+    // Take in the profiles it added and the newest launch times, so neither side wipes the
+    // other's changes.
+    public static func merge(_ mine: inout HydraConfig, disk: HydraConfig?, forgotten: Set<String>) {
+        guard let disk else { return }
+        for d in disk.profiles where !d.name.isEmpty {
+            if let i = mine.profiles.firstIndex(where: { $0.name.caseInsensitiveCompare(d.name) == .orderedSame }) {
+                if d.lastLaunched > mine.profiles[i].lastLaunched { mine.profiles[i].lastLaunched = d.lastLaunched }
+            } else if !forgotten.contains(d.name.lowercased()) {
+                mine.profiles.append(d)
+            }
+        }
     }
 
     // First run: adopt whatever profile folders already exist, plus the stock instance.
@@ -148,6 +176,8 @@ public final class Store {
     }
 
     public func save() throws {
+        // A file that cannot be read (corrupt, mid-write) is simply not merged.
+        Store.merge(&config, disk: try? Store.read(configURL), forgotten: forgotten)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let enc = JSONEncoder()
         // Sorted keys: JSONEncoder otherwise emits them in a different order on every save,

@@ -39,7 +39,7 @@ copy /y "%SRCDIR%assets\hydra-tray-dark.ico" "%OUTDIR%\hydra-tray-dark.ico" >nul
   /r:System.Runtime.Serialization.dll ^
   /r:System.Xml.dll ^
   /r:Microsoft.VisualBasic.dll ^
-  "%SRCDIR%HydraClaude.cs" "%SRCDIR%Theme.cs" "%SRCDIR%Controls.cs" "%SRCDIR%HydraClaudeUi.cs"
+  "%SRCDIR%HydraClaude.cs" "%SRCDIR%Theme.cs" "%SRCDIR%Controls.cs" "%SRCDIR%HydraClaudeUi.cs" "%SRCDIR%SelfTest.cs"
 
 if errorlevel 1 (
   echo BUILD FAILED

@@ -24,13 +24,18 @@ for f in hydra.icns hydra-menubar.png hydra-menubar@2x.png; do
   fi
 done
 
-swift build --package-path "$HERE" -c release --arch arm64 --arch x86_64
-BIN=$(swift build --package-path "$HERE" -c release --arch arm64 --arch x86_64 --show-bin-path)
+# One build per architecture, joined with lipo: passing both --arch flags to one build needs
+# Xcode's build system, and this script should work with the Command Line Tools alone.
+for ARCH in arm64 x86_64; do
+  swift build --package-path "$HERE" -c release --arch "$ARCH"
+done
+ARM_BIN=$(swift build --package-path "$HERE" -c release --arch arm64 --show-bin-path)
+X86_BIN=$(swift build --package-path "$HERE" -c release --arch x86_64 --show-bin-path)
 
 mkdir -p "$OUTDIR"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN/HydraClaude" "$APP/Contents/MacOS/HydraClaude"
+lipo -create -output "$APP/Contents/MacOS/HydraClaude" "$ARM_BIN/HydraClaude" "$X86_BIN/HydraClaude"
 cp "$HERE/Resources/Info.plist" "$APP/Contents/Info.plist"
 cp "$ASSETS/hydra.icns" "$ASSETS/hydra-menubar.png" "$ASSETS/hydra-menubar@2x.png" "$APP/Contents/Resources/"
 

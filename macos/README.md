@@ -4,6 +4,9 @@ A native menu bar app that runs several Claude Desktop profiles side by side, ea
 login, history, settings and window. Same idea as the Windows build, rebuilt on AppKit and
 SwiftUI: no Electron, no dependencies, about 2 MB.
 
+> Independent project, not affiliated with or endorsed by Anthropic. "Claude" is a trademark of
+> Anthropic. Each profile is your own account, used under Anthropic's terms.
+
 ## Why the Mac needs it too
 
 Claude Desktop on the Mac is a normal Electron app bundle, so the MSIX problems from the Windows

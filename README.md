@@ -16,9 +16,15 @@ across every Claude auto-update.**
 
 ![manager window](docs/window.png)
 
-Claude Desktop gives you one login. HydraClaude gives you as many as you want — work, personal,
-a client account — each with its own history, settings and window, switchable from the
+Claude Desktop gives you one login. HydraClaude lets you keep your separate accounts apart — work,
+personal, a client account — each with its own history, settings and window, switchable from the
 notification area.
+
+> HydraClaude is an independent project, not affiliated with or endorsed by Anthropic. "Claude"
+> is a trademark of Anthropic. HydraClaude only starts the official Claude Desktop app; it does
+> not modify it. Each profile is your own account, used under
+> [Anthropic's terms](https://www.anthropic.com/legal/consumer-terms) — it is not a way around
+> usage limits or for sharing accounts.
 
 > **On a Mac?** The native macOS build lives in [`macos/`](macos/README.md): a menu bar app with
 > the same profiles, launcher and config ideas. Everything below this line is the Windows build.

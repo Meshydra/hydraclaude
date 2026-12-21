@@ -1,0 +1,101 @@
+# Builds the Windows MSI + zip and the macOS app, and publishes them as a GitHub release.
+# Push a tag to release:   git tag v1.1.0 && git push origin v1.1.0
+# Run it from the Actions tab (workflow_dispatch) to build without releasing.
+
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  WIX_VERSION: 5.0.2
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: v
+        shell: pwsh
+        run: |
+          $v = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { '0.0.0' }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Build exe
+        shell: cmd
+        env:
+          HYDRA_OUT: ${{ github.workspace }}\dist
+        run: build.cmd
+
+      - name: Self-test
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\HydraClaude.exe -ArgumentList '--selftest' -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "selftest failed ($($p.ExitCode))" }
+
+      - name: Build MSI
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version $env:WIX_VERSION
+          wix extension add --global WixToolset.UI.wixext/$env:WIX_VERSION
+          $v = '${{ steps.v.outputs.version }}'
+          wix build installer\HydraClaude.wxs -arch x64 -ext WixToolset.UI.wixext `
+            -d Version=$v -d Bin=dist -o "HydraClaude-$v-x64.msi"
+
+      - name: Zip (no installer)
+        shell: pwsh
+        run: Compress-Archive -Path dist\* -DestinationPath HydraClaude-win-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            HydraClaude-*.msi
+            HydraClaude-win-x64.zip
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test
+        run: swift test --package-path macos
+
+      - name: Build app
+        run: sh macos/build.sh "$PWD/out"
+
+      - name: Package
+        run: |
+          ditto -c -k --keepParent out/HydraClaude.app HydraClaude-macOS.zip
+          hdiutil create -volname HydraClaude -srcfolder out/HydraClaude.app -ov -format UDZO HydraClaude-macOS.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            HydraClaude-macOS.zip
+            HydraClaude-macOS.dmg
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "HydraClaude $GITHUB_REF_NAME" \
+            --notes "Windows: download the .msi and run it (installs for all users; untick *Link handling* to leave links alone). Without an installer: unzip HydraClaude-win-x64.zip. macOS: open the .dmg and drag HydraClaude to Applications. Builds are not code-signed, so Windows SmartScreen and macOS Gatekeeper warn on first run." \
+            HydraClaude-*.msi HydraClaude-win-x64.zip HydraClaude-macOS.dmg HydraClaude-macOS.zip

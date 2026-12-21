@@ -60,15 +60,29 @@ Result: install it once and forget it. No re-pointing shortcuts after an update.
 
 ## Install
 
-1. Download `HydraClaude-win-x64.zip` from the [latest release][latest].
-2. Unzip it into `%LOCALAPPDATA%\ClaudeProfiles` (create the folder if it isn't there).
-3. Run `HydraClaude.exe`.
+**Windows (installer):** download `HydraClaude-<version>-x64.msi` from the [latest release][latest]
+and run it. It installs for every user into `Program Files\HydraClaude` with a Start menu entry.
+The *Link handling* feature is optional and ticked by default. It lets Windows send SSO sign-in
+(`claude://`) and web links to HydraClaude, which you then pick in *Settings > Apps > Default apps*.
+Untick it and HydraClaude registers nothing at all; *Paste sign-in link* still works. Silent
+installs for IT: `msiexec /i HydraClaude-<version>-x64.msi /qn`, or add `ADDLOCAL=Main` to leave
+link handling out.
 
-It's a single 190 KB exe plus three `.ico` files — no installer, no runtime to fetch, nothing
-written outside that folder. To uninstall, delete the folder.
+**Windows (no installer):** unzip `HydraClaude-win-x64.zip` into `%LOCALAPPDATA%\ClaudeProfiles`
+and run `HydraClaude.exe`. Keep the `.ico` files next to the exe: they're loaded at runtime for the
+window and the theme-aware notification-area icon. To uninstall, run `HydraClaude.exe --unregister`
+and delete the folder.
 
-> Keep the `.ico` files next to the exe: they're loaded at runtime for the window and the
-> theme-aware notification-area icon.
+**macOS:** open `HydraClaude-macOS.dmg` and drag HydraClaude to Applications (see
+[macos/README.md](macos/README.md)).
+
+None of the builds are code-signed yet, so Windows SmartScreen and macOS Gatekeeper warn the first
+time you open them.
+
+**Releasing:** push a tag (`git tag v1.1.0 && git push origin v1.1.0`) and
+`.github/workflows/release.yml` builds the MSI, the zip and the macOS dmg/zip and publishes them as
+a GitHub release. The MSI is `installer/HydraClaude.wxs` (WiX 5); its registry entries mirror
+`Links.WriteKeys` in `HydraClaude.cs`, so keep the two in step.
 
 [latest]: https://github.com/Meshydra/hydraclaude/releases/latest
 
@@ -86,7 +100,8 @@ The window is one card: header, list, footer, and exactly one primary action.
 | --- | --- |
 | **Open profile** (or double-click / <kbd>Enter</kbd>) | Launches Claude with `--user-data-dir` set to that profile's folder |
 | **New profile** | Name, data folder, and any extra Electron args |
-| **Edit** / **Open folder** | Rename or repoint a profile, or open its data folder in Explorer. Renaming keeps the folder, so login and history stay |
+| **Edit** / **Open folder** | Rename or repoint a profile, pick its browser, or open its data folder in Explorer. Renaming keeps the folder, so login and history stay |
+| **Close** | Stops every Claude window of the selected profile (asks first; enabled only while it is running) |
 | Right-click a row | The above, plus *Create desktop shortcut* and *Remove* |
 | **Settings** | Package family / AUMID override, with a *Detect now* readout |
 
@@ -95,10 +110,27 @@ The window is one card: header, list, footer, and exactly one primary action.
 notification area.
 
 Rows marked **Running** already have a window open. That's read from the command lines of the
-live `claude.exe` processes, so it's right even for windows HydraClaude didn't start.
+live `claude.exe` processes, so it's right even for windows HydraClaude didn't start. Each window
+is one process tree (its main `claude.exe` and everything under it); *Close* stops that tree.
+A lone `claude.exe` with no data folder (the Claude Code CLI has the same name) is never counted.
 
 A **Default** entry is always present and can't be removed (you can rename it): it launches with
-no `--user-data-dir`, i.e. your normal installation, whose data lives in `%APPDATA%\Claude`.
+no `--user-data-dir`, i.e. your normal installation. Claude 19.x keeps its data in
+`%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc` (older builds used `%APPDATA%\Claude`); any open
+data folder that no other profile claims counts as this entry, so the next move won't break it.
+
+### Browser per profile
+
+*Edit* has a **Browser** row: Microsoft Edge or Google Chrome (whichever are installed), and which
+of that browser's profiles, read live from the browser. Example: a Work profile opens links in
+Edge's *Work* profile, so an SSO sign-in lands in the right work account.
+
+This needs Windows to send web links to HydraClaude: the first time you set a browser it offers to
+open **Settings > Apps > Default apps > HydraClaude**, where you set HTTP and HTTPS to HydraClaude.
+HydraClaude then looks at which Claude window opened the link (its parent process) and opens it
+in that profile's browser. Every other link, from any other app or from a profile with no browser
+set, goes to the browser that was your default before, so nothing else changes. HTTP and HTTPS are
+only offered to Windows while at least one profile has a browser set.
 
 Profile names can't start with a dash or end with a dot, and a data folder can't be the profiles
 folder itself, the stock Claude folder, your user or AppData folders, a whole drive, or overlap
@@ -113,12 +145,35 @@ balloon says so. Right-click the tray icon to launch any profile straight from t
 **Exit HydraClaude** is the real quit. Only one manager runs at a time; launching it again wakes
 the parked one.
 
+### SSO sign-in (claude:// links)
+
+Signing in with SSO finishes on a `claude://` link. Claude's own handler starts it with no
+profile folder, so the link always lands in the stock window and the profile you are signing
+in never gets it.
+
+**Paste sign-in link** (works everywhere): sign in from the profile's window; when the browser asks
+to open Claude, choose *Cancel*, copy the *Open Claude* link from the page (it starts with
+`claude://`), then in HydraClaude right-click the profile → *Paste sign-in link* (or select it and
+press <kbd>Ctrl</kbd>+<kbd>V</kbd>). The link carries a one-time code: it is never saved, and the
+clipboard is cleared after it is passed on. The footer reminds you while it is needed.
+
+HydraClaude also registers as a `claude://` handler, and where Windows lets you pick it
+(*Settings > Apps > Default apps > HydraClaude*, set *CLAUDE*) every link goes to the open profile on
+its own, with a small chooser if several are open. Windows 11 as of December 2026 only offers the
+Claude package itself for `claude://`, so on those PCs use Paste.
+
+Windows stores the path of the exe that registered. If you move `HydraClaude.exe`, open its window
+once from the new place so the links follow it.
+
 ### Command line
 
 ```
 HydraClaude.exe            # manager window
 HydraClaude.exe Work       # launch the "Work" profile directly — what shortcuts call
 HydraClaude.exe --gui      # force the window even with other args
+HydraClaude.exe --open-url claude://...   # hand a link to the open profile (see below)
+HydraClaude.exe --open-web https://...    # open a web link in the calling profile's browser
+HydraClaude.exe --unregister              # remove every registry entry HydraClaude made
 ```
 
 An unknown profile name is created on the spot under `%LOCALAPPDATA%\ClaudeProfiles\<name>`, so
@@ -191,7 +246,7 @@ python tools\make_icons.py
 | `Theme.cs` | palette, type scale, Windows light/dark detection, dark title bar |
 | `Controls.cs` | the owner-drawn profile list and button |
 | `HydraClaudeUi.cs` | manager window, tray, dialogs, entry point |
-| `SelfTest.cs` | `HydraClaude.exe --selftest`: checks the name, folder and config-merge rules (exit code 0 = pass) |
+| `SelfTest.cs` | `HydraClaude.exe --selftest`: checks the name, folder, config-merge, window, link, browser and saved-path rules (exit code 0 = pass) |
 | `tools/make_icons.py` | artwork → the three icons |
 
 ## Config
@@ -206,13 +261,15 @@ python tools\make_icons.py
   "trayHintShown": true,
   "profiles": [
     { "name": "Default", "dir": "", "extraArgs": "", "lastLaunched": "" },
-    { "name": "Work", "dir": "C:\\Users\\you\\AppData\\Local\\ClaudeProfiles\\Work",
-      "extraArgs": "", "lastLaunched": "2026-09-22T03:30:46.9224393Z" }
-  ]
+    { "name": "Work", "dir": "%LOCALAPPDATA%\\ClaudeProfiles\\Work",
+      "extraArgs": "", "lastLaunched": "2026-09-22T03:30:46.9224393Z",
+      "browser": "edge", "browserProfile": "Profile 4" }
+  ],
+  "passThroughProgId": "ChromeHTML"
 }
 ```
 
-Writes are atomic (temp file + `File.Replace`). Each save first merges in what other HydraClaude
+Writes are atomic (a temp file per process + `File.Replace`). Each save first merges in what other HydraClaude
 processes saved (a shortcut adding a profile while the manager sits in the tray), so neither side
 wipes the other. A config that fails to parse is copied aside as `hydraclaude.json.bad-<date-time>`
 rather than blocking a launch, and one that is only locked for a moment is retried, never reset. On first run the file doesn't exist:
@@ -224,6 +281,32 @@ plus the stock entry.
 `HYDRACLAUDE_DEMO=1` shows four made-up profiles under `C:\Users\you`, saves nothing and launches
 nothing, so screenshots never show real profiles. `tools\screenshots.ps1` uses it to redo the
 pictures in `docs\`.
+
+## Enterprise use and privacy
+
+- **Per user, no admin.** Everything lives in `%LOCALAPPDATA%\ClaudeProfiles` and `HKCU`; nothing
+  is written to `HKLM` or Program Files, and nothing needs elevation.
+- **No network, no telemetry.** HydraClaude never opens a connection; it only starts Claude and
+  the browsers you pick.
+- **No personal data stored.** The config holds profile labels you type, folder paths (a folder
+  under `%LOCALAPPDATA%` is saved as `%LOCALAPPDATA%\...`, so not even the Windows user name),
+  extra args, launch times, the chosen browser and its profile *folder* name (`Profile 4`), and the
+  ProgId of your previous default browser (`ChromeHTML`). Browser profile display names and
+  accounts are read live for the dropdown and never saved. No emails, tokens, cookies or history.
+- **Links are checked.** Only `claude:` and `http(s):` links are handled; quotes and spaces are
+  escaped and browser profile names must be plain, so a link cannot add command-line arguments.
+- **Clean removal.** `HydraClaude.exe --unregister` deletes every registry entry it made (its two
+  link handlers, its `Applications\HydraClaude.exe` name, its
+  `Software\Clients\StartMenuInternet\HydraClaude` browser entry, its `RegisteredApplications` value and its Start menu shortcut). Then delete
+  `%LOCALAPPDATA%\ClaudeProfiles\HydraClaude.exe`, its icons and `hydraclaude.json`; the profile
+  folders are yours to keep or delete.
+- **All users.** `tools\install-all-users.ps1` (asks for admin once) builds, copies HydraClaude to
+  `Program Files\HydraClaude` and registers it machine-wide (`HydraClaude.exe --install-machine`),
+  which is what lets Settings > Default apps offer it; run it again to update,
+  `--uninstall-machine` (as admin) to remove. Never run it from a terminal inside the Claude app:
+  Windows gives that sandbox a private copy of `%LOCALAPPDATA%` and `HKCU`.
+- **Unsigned.** The exe is built from this source with the in-box `csc.exe`; sign it with your own
+  code-signing certificate if your policy (AppLocker / WDAC / SmartScreen) requires it.
 
 ## If Claude ever stops launching
 

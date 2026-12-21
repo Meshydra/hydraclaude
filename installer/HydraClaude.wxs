@@ -1,0 +1,103 @@
+<!--
+  HydraClaude MSI (WiX v5). Built by .github/workflows/release.yml, or locally:
+
+    wix build installer\HydraClaude.wxs -arch x64 -ext WixToolset.UI.wixext ^
+        -d Version=1.1.0 -d Bin=dist -o HydraClaude-1.1.0-x64.msi
+
+  Installs for every user into Program Files\HydraClaude. Two features:
+    Main          the app and its Start menu entry (always)
+    LinkHandling  optional, ticked by default: registers HydraClaude so Windows can send it
+                  claude:// (SSO sign-in) and http/https links, which Default apps then offers.
+                  Left out, HydraClaude registers nothing at all, not even per user.
+
+  Silent installs:  msiexec /i HydraClaude.msi /qn                 (with link handling)
+                    msiexec /i HydraClaude.msi /qn ADDLOCAL=Main   (without)
+
+  The registry below mirrors Links.WriteKeys in HydraClaude.cs: keep the two in step.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="HydraClaude" Manufacturer="Meshydra" Version="$(var.Version)"
+           UpgradeCode="d3a20aba-fa7e-4a8c-bbed-8a961ec8c43d" Scope="perMachine" Compressed="yes">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer HydraClaude is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="hydra.ico" SourceFile="$(var.Bin)\hydra.ico" />
+    <Property Id="ARPPRODUCTICON" Value="hydra.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Meshydra/hydraclaude" />
+
+    <WixVariable Id="WixUILicenseRtf" Value="$(sys.SOURCEFILEDIR)notice.rtf" />
+    <ui:WixUI Id="WixUI_FeatureTree" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="HydraClaude" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="HydraClaude" AllowAbsent="no"
+             Description="Run several Claude Desktop profiles side by side.">
+      <ComponentGroupRef Id="App" />
+    </Feature>
+    <Feature Id="LinkHandling" Title="Link handling"
+             Description="Lets Windows send sign-in (claude://) and web links to HydraClaude, so SSO sign-in reaches the right profile and each profile can open links in its own browser. Choose HydraClaude in Settings &gt; Apps &gt; Default apps afterwards.">
+      <ComponentGroupRef Id="Links" />
+    </Feature>
+
+    <ComponentGroup Id="App" Directory="INSTALLFOLDER">
+      <Component>
+        <File Source="$(var.Bin)\HydraClaude.exe" KeyPath="yes">
+          <Shortcut Name="HydraClaude" Directory="ProgramMenuFolder" WorkingDirectory="INSTALLFOLDER"
+                    Description="Claude Desktop profiles (HydraClaude)" Advertise="no" />
+        </File>
+      </Component>
+      <Component><File Source="$(var.Bin)\hydra.ico" /></Component>
+      <Component><File Source="$(var.Bin)\hydra-tray-light.ico" /></Component>
+      <Component><File Source="$(var.Bin)\hydra-tray-dark.ico" /></Component>
+      <Component>
+        <RegistryValue Root="HKLM" Key="Software\Meshydra\HydraClaude" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="Links" Directory="INSTALLFOLDER">
+      <Component>
+        <RegistryValue Root="HKLM" Key="Software\Meshydra\HydraClaude" Name="LinkHandling" Type="integer" Value="1" KeyPath="yes" />
+
+        <RegistryKey Root="HKLM" Key="Software\Classes\HydraClaude.Url">
+          <RegistryValue Type="string" Value="Claude link (HydraClaude)" />
+          <RegistryValue Key="Application" Name="ApplicationName" Type="string" Value="HydraClaude" />
+          <RegistryValue Key="Application" Name="ApplicationIcon" Type="string" Value="&quot;[INSTALLFOLDER]HydraClaude.exe&quot;,0" />
+          <RegistryValue Key="Application" Name="ApplicationCompany" Type="string" Value="Meshydra" />
+          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]HydraClaude.exe&quot;,0" />
+          <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]HydraClaude.exe&quot; --open-url &quot;%1&quot;" />
+        </RegistryKey>
+
+        <RegistryKey Root="HKLM" Key="Software\Classes\HydraClaude.Web">
+          <RegistryValue Type="string" Value="Web link (HydraClaude)" />
+          <RegistryValue Key="Application" Name="ApplicationName" Type="string" Value="HydraClaude" />
+          <RegistryValue Key="Application" Name="ApplicationIcon" Type="string" Value="&quot;[INSTALLFOLDER]HydraClaude.exe&quot;,0" />
+          <RegistryValue Key="Application" Name="ApplicationCompany" Type="string" Value="Meshydra" />
+          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]HydraClaude.exe&quot;,0" />
+          <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]HydraClaude.exe&quot; --open-web &quot;%1&quot;" />
+        </RegistryKey>
+
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\HydraClaude.exe" Name="FriendlyAppName" Type="string" Value="HydraClaude" />
+
+        <RegistryKey Root="HKLM" Key="Software\Clients\StartMenuInternet\HydraClaude">
+          <RegistryValue Type="string" Value="HydraClaude" />
+          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]HydraClaude.exe&quot;,0" />
+          <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]HydraClaude.exe&quot;" />
+          <RegistryValue Key="Capabilities" Name="ApplicationName" Type="string" Value="HydraClaude" />
+          <RegistryValue Key="Capabilities" Name="ApplicationIcon" Type="string" Value="&quot;[INSTALLFOLDER]HydraClaude.exe&quot;,0" />
+          <RegistryValue Key="Capabilities" Name="ApplicationDescription" Type="string"
+                         Value="Opens claude:// links (SSO sign-in) in the right Claude profile, and links from each profile in its own browser" />
+          <RegistryValue Key="Capabilities\Startmenu" Name="StartMenuInternet" Type="string" Value="HydraClaude" />
+          <RegistryValue Key="Capabilities\URLAssociations" Name="claude" Type="string" Value="HydraClaude.Url" />
+          <RegistryValue Key="Capabilities\URLAssociations" Name="http" Type="string" Value="HydraClaude.Web" />
+          <RegistryValue Key="Capabilities\URLAssociations" Name="https" Type="string" Value="HydraClaude.Web" />
+        </RegistryKey>
+
+        <RegistryValue Root="HKLM" Key="Software\RegisteredApplications" Name="HydraClaude" Type="string"
+                       Value="Software\Clients\StartMenuInternet\HydraClaude\Capabilities" />
+      </Component>
+    </ComponentGroup>
+  </Package>
+</Wix>

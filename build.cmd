@@ -8,7 +8,9 @@ rem Regenerate the icons first (needs Python + Pillow) with:  python tools\make_
 setlocal
 set CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
 set SRCDIR=%~dp0
+rem HYDRA_OUT overrides the output folder (the release build uses dist\).
 set OUTDIR=%LOCALAPPDATA%\ClaudeProfiles
+if defined HYDRA_OUT set OUTDIR=%HYDRA_OUT%
 set OUT=%OUTDIR%\HydraClaude.exe
 
 if not exist "%CSC%" (

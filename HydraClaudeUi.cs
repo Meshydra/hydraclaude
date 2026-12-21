@@ -27,7 +27,8 @@ namespace HydraClaude
 
         ProfileList _list;
         Panel _header, _footer;
-        FlatButton _open, _edit, _folder, _new, _settings;
+        FlatButton _open, _edit, _folder, _close, _new, _settings;
+        ToolStripItem _closeItem;
         Label _status;
         NotifyIcon _tray;
         ContextMenuStrip _rowMenu;
@@ -64,7 +65,7 @@ namespace HydraClaude
 
             // Only poll while the window is on screen; in the tray the app costs nothing.
             _poll = new System.Windows.Forms.Timer { Interval = 3000 };
-            _poll.Tick += delegate { BeginScan(false); };
+            _poll.Tick += delegate { BeginScan(false); SyncStatus(); };
 
             if (startHidden) { WindowState = FormWindowState.Minimized; ShowInTaskbar = false; }
         }
@@ -97,19 +98,24 @@ namespace HydraClaude
                 UseMnemonic = false,
             };
             _footer.Controls.Add(_status);
+            _status.Click += delegate { if (Links.SignInNeedsSetup(_store.Config)) PasteSignIn(); };
 
+            _close = Ghost("Close", delegate { CloseSelected(); });
             _folder = Ghost("Open folder", delegate { OpenFolder(); });
             _edit = Ghost("Edit", delegate { EditSelected(); });
             _open = new FlatButton { Kind = ButtonKind.Primary, Text = "Open profile", Font = Theme.FontBodyBold };
             _open.Click += delegate { LaunchSelected(); };
+            _footer.Controls.Add(_close);
             _footer.Controls.Add(_folder);
             _footer.Controls.Add(_edit);
             _footer.Controls.Add(_open);
 
             _rowMenu = new ContextMenuStrip();
             _rowMenu.Items.Add("Open profile", null, delegate { LaunchSelected(); });
+            _closeItem = _rowMenu.Items.Add("Close Claude window", null, delegate { CloseSelected(); });
             _rowMenu.Items.Add("Edit...", null, delegate { EditSelected(); });
             _rowMenu.Items.Add("Open folder", null, delegate { OpenFolder(); });
+            _rowMenu.Items.Add("Paste sign-in link\tCtrl+V", null, delegate { PasteSignIn(); });
             _rowMenu.Items.Add("Create desktop shortcut", null, delegate { MakeShortcut(); });
             _rowMenu.Items.Add(new ToolStripSeparator());
             _rowMenu.Items.Add("Remove...", null, delegate { RemoveSelected(); });
@@ -146,9 +152,11 @@ namespace HydraClaude
             _edit.Location = new Point(_open.Left - Metrics.S(8) - _edit.Width, _open.Top);
             _folder.Size = new Size(Metrics.S(96), bh);
             _folder.Location = new Point(_edit.Left - Metrics.S(8) - _folder.Width, _open.Top);
+            _close.Size = new Size(Metrics.S(66), bh);
+            _close.Location = new Point(_folder.Left - Metrics.S(8) - _close.Width, _open.Top);
 
             _status.Location = new Point(g, 0);
-            _status.Size = new Size(Math.Max(0, _folder.Left - g - Metrics.S(12)), Metrics.FooterHeight);
+            _status.Size = new Size(Math.Max(0, _close.Left - g - Metrics.S(12)), Metrics.FooterHeight);
         }
 
         // Hairline separators, no shadows: one elevation language for the whole window (R10).
@@ -321,6 +329,7 @@ namespace HydraClaude
                 case Keys.F2: EditSelected(); return true;
                 case Keys.Delete: RemoveSelected(); return true;
                 case Keys.Control | Keys.N: NewProfile(); return true;
+                case Keys.Control | Keys.V: PasteSignIn(); return true;
             }
             return base.ProcessCmdKey(ref msg, keyData);
         }
@@ -341,7 +350,7 @@ namespace HydraClaude
             var rows = _store.Config.Profiles.Select(p => new ProfileRow
             {
                 Entry = p,
-                Running = _tracker.IsRunning(p),
+                Running = _tracker.IsRunning(p, _store.Config.Profiles),
                 Path = p.IsStock ? Store.StockDir : p.Dir,
                 When = FormatWhen(p.LastLaunched),
             }).ToList();
@@ -357,10 +366,23 @@ namespace HydraClaude
             _edit.Enabled = any;
             _folder.Enabled = any;
             foreach (ToolStripItem i in _rowMenu.Items) i.Enabled = any;
+            bool running = any && _list.Selected.Running;
+            _close.Enabled = running;
+            _closeItem.Enabled = running;
         }
 
         void SyncStatus()
         {
+            // Without this choice every SSO sign-in lands in the stock window, which looks like
+            // the profile "went back to the main one", so it outranks the version line.
+            _status.Cursor = Cursors.Default;
+            if (Links.SignInNeedsSetup(_store.Config))
+            {
+                _status.Text = "Sign-in goes to the main Claude: copy the claude:// link from the browser, then right-click the profile → Paste sign-in link";
+                _status.ForeColor = Theme.P.Accent;
+                _status.Cursor = Cursors.Hand;
+                return;
+            }
             if (_pkg.Source == "package")
                 _status.Text = "Claude " + _pkg.Version + " detected";
             else if (_pkg.Source == "override")
@@ -455,17 +477,85 @@ namespace HydraClaude
                 RebuildRows();
                 for (int i = 0; i < _list.Rows.Count; i++)
                     if (_list.Rows[i].Entry == p) _list.SelectedIndex = i;
+                AfterBrowserChange(p);
             }
+        }
+
+        // A browser only takes effect once Windows sends web links to HydraClaude, which only
+        // the user can choose (Settings > Default apps), so say so the first time it matters.
+        void AfterBrowserChange(ProfileEntry p)
+        {
+            if (Links.Register(_store.Config, Application.ExecutablePath)) SaveQuietly();
+            if (string.IsNullOrEmpty(p.Browser) || Demo.On || Links.CurrentWebHandler() == Links.WebProgId) return;
+            if (Links.LinkHandlingOff())
+            {
+                Alert("Browser saved", "HydraClaude was installed without link handling, so Windows keeps sending "
+                    + "links to your default browser. Reinstall it with Link handling ticked to use this.");
+                return;
+            }
+            var answer = MessageBox.Show(this,
+                "Links from \"" + p.Name + "\" will open in " + Browsers.Label(p.Browser)
+                + " once HydraClaude handles web links.\n\nIn the Settings page that opens, set HTTP and HTTPS "
+                + "to HydraClaude. Links from anywhere else keep going to the browser you use now.\n\nOpen Default apps now?",
+                "Browser for " + p.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+            if (answer == DialogResult.Yes) Links.OpenDefaultApps();
+        }
+
+        // Windows keeps claude:// for the Claude package, so an SSO sign-in always lands in the
+        // stock window. Copying the link from the browser and handing it to the profile here
+        // finishes the sign-in where it belongs. The link holds a one-time code: it is never
+        // saved, and the clipboard is cleared once it has been passed on.
+        void PasteSignIn()
+        {
+            if (_list.Selected == null) return;
+            var p = _list.Selected.Entry;
+            string text = "";
+            try { text = (Clipboard.GetText() ?? "").Trim(); } catch { }
+            if (!text.StartsWith("claude:", StringComparison.OrdinalIgnoreCase))
+            {
+                Alert("No sign-in link copied",
+                    "Sign in from the \"" + p.Name + "\" Claude window. When the browser asks to open Claude, "
+                    + "choose Cancel, right-click the Open Claude button or link on the page and copy the link "
+                    + "(it starts with claude://). Then come back here and paste it into \"" + p.Name + "\".");
+                return;
+            }
+            var err = Launcher.Launch(p, _pkg, text);
+            if (err != null)
+            {
+                MessageBox.Show(this, err, "HydraClaude", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            try { Clipboard.Clear(); } catch { }
+            SaveQuietly();
+            RebuildRows();
+            BeginScan(true);
+        }
+
+        void CloseSelected()
+        {
+            if (_list.Selected == null || !_list.Selected.Running) return;
+            var p = _list.Selected.Entry;
+            var answer = MessageBox.Show(this,
+                "Close every Claude window of \"" + p.Name + "\"?\n\nClaude stops straight away, so a reply "
+                + "it is still writing is lost.",
+                "Close profile", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+            if (answer != DialogResult.Yes) return;
+            if (RunningScan.Close(p, _store.Config.Profiles) == 0)
+                Alert("Nothing closed", "No Claude window of \"" + p.Name + "\" was found.");
+            BeginScan(true);
         }
 
         void EditSelected()
         {
             if (_list.Selected == null) return;
-            using (var dlg = new ProfileDialog(_list.Selected.Entry, _store, false))
+            var p = _list.Selected.Entry;
+            var before = p.Browser + "|" + p.BrowserProfile;
+            using (var dlg = new ProfileDialog(p, _store, false))
             {
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
                 SaveQuietly();
                 RebuildRows();
+                if (before != p.Browser + "|" + p.BrowserProfile) AfterBrowserChange(p);
             }
         }
 
@@ -663,6 +753,35 @@ namespace HydraClaude
             return t;
         }
 
+        public class Choice
+        {
+            public string Key, Text;
+            public override string ToString() { return Text; }
+        }
+
+        protected ComboBox Combo(int x, int y, int w)
+        {
+            var c = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                FlatStyle = FlatStyle.Flat,
+                Location = new Point(Metrics.S(x), Metrics.S(y)),
+                Size = new Size(Metrics.S(w), Metrics.S(26)),
+                BackColor = Theme.P.SurfaceBg,
+                ForeColor = Theme.P.Text,
+                Font = Theme.FontBody,
+            };
+            Controls.Add(c);
+            return c;
+        }
+
+        protected static void Pick(ComboBox c, string key)
+        {
+            foreach (Choice i in c.Items)
+                if (string.Equals(i.Key, key ?? "", StringComparison.OrdinalIgnoreCase)) { c.SelectedItem = i; return; }
+            if (c.Items.Count > 0) c.SelectedIndex = 0;
+        }
+
         protected FlatButton Action(string text, int x, int y, int w, ButtonKind kind)
         {
             var b = new FlatButton
@@ -685,6 +804,7 @@ namespace HydraClaude
         readonly bool _isNew;
 
         TextBox _name, _dir, _args;
+        ComboBox _browser, _browserProfile;
         CheckBox _stock;
         FlatButton _browse;
 
@@ -692,7 +812,7 @@ namespace HydraClaude
         // so that choice is simply absent when creating one (Rams 10 - don't offer an option
         // that has one right answer).
         public ProfileDialog(ProfileEntry p, Store store, bool isNew)
-            : base(isNew ? "New profile" : "Edit profile", 540, isNew ? 230 : 262)
+            : base(isNew ? "New profile" : "Edit profile", 540, isNew ? 270 : 302)
         {
             _p = p; _store = store; _originalName = p.Name; _isNew = isNew;
 
@@ -726,12 +846,23 @@ namespace HydraClaude
             Caption("Extra args", 20, y + 72, 100, false);
             _args = Field(130, y + 68, 390, p.ExtraArgs);
 
-            Hint("Each profile is its own Claude login, history and settings. Nothing here lives "
-               + "inside the Claude package, so an app update never touches it.",
-                 130, y + 100, 390, 36);
+            Caption("Browser", 20, y + 108, 100, false);
+            _browser = Combo(130, y + 104, 150);
+            _browser.Items.Add(new Choice { Key = "", Text = Browsers.Label("") });
+            foreach (var id in Browsers.Ids)
+                if (Browsers.Exe(id) != null || id == p.Browser)
+                    _browser.Items.Add(new Choice { Key = id, Text = Browsers.Label(id) });
+            _browserProfile = Combo(290, y + 104, 230);
+            _browser.SelectedIndexChanged += delegate { FillBrowserProfiles(null); };
+            Pick(_browser, p.Browser);
+            FillBrowserProfiles(p.BrowserProfile);
 
-            var ok = Action(isNew ? "Create" : "Save", 350, y + 162, 84, ButtonKind.Primary);
-            var cancel = Action("Cancel", 442, y + 162, 78, ButtonKind.Ghost);
+            Hint("Each profile is its own Claude login, history and settings. Links it opens go to "
+               + "the browser and browser profile chosen here.",
+                 130, y + 140, 390, 36);
+
+            var ok = Action(isNew ? "Create" : "Save", 350, y + 202, 84, ButtonKind.Primary);
+            var cancel = Action("Cancel", 442, y + 202, 78, ButtonKind.Ghost);
             ok.Click += delegate { if (Commit()) DialogResult = DialogResult.OK; };
             cancel.Click += delegate { DialogResult = DialogResult.Cancel; };
             CancelButton = null;
@@ -753,6 +884,25 @@ namespace HydraClaude
         }
 
         bool UseStock { get { return _stock != null && _stock.Checked; } }
+
+        string BrowserKey { get { var c = _browser.SelectedItem as Choice; return c == null ? "" : c.Key; } }
+
+        void FillBrowserProfiles(string keep)
+        {
+            if (keep == null) { var cur = _browserProfile.SelectedItem as Choice; keep = cur == null ? "" : cur.Key; }
+            _browserProfile.Items.Clear();
+            var id = BrowserKey;
+            _browserProfile.Enabled = id.Length > 0;
+            _browserProfile.Items.Add(new Choice { Key = "", Text = id.Length > 0 ? "Last used profile" : "-" });
+            if (id.Length > 0)
+            {
+                var found = Browsers.Profiles(id);
+                foreach (var kv in found) _browserProfile.Items.Add(new Choice { Key = kv.Key, Text = kv.Value });
+                if (!string.IsNullOrEmpty(keep) && !found.Any(kv => string.Equals(kv.Key, keep, StringComparison.OrdinalIgnoreCase)))
+                    _browserProfile.Items.Add(new Choice { Key = keep, Text = keep + " (not found)" });
+            }
+            Pick(_browserProfile, keep);
+        }
 
         void ApplyStockState()
         {
@@ -817,6 +967,9 @@ namespace HydraClaude
             _p.Name = name;
             _p.Dir = dir;
             _p.ExtraArgs = _args.Text.Trim();
+            _p.Browser = BrowserKey;
+            var bp = _browserProfile.SelectedItem as Choice;
+            _p.BrowserProfile = _p.Browser.Length > 0 && bp != null ? bp.Key : "";
             return true;
         }
 
@@ -958,47 +1111,48 @@ namespace HydraClaude
 
         static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
 
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-        static extern int GetCurrentPackageFullName(ref int length, StringBuilder name);
-
-        // True when this process inherited a package identity, which happens when it is started
-        // from inside Claude (a Claude Code terminal, say). Windows then redirects any folder it
-        // creates under %LOCALAPPDATA% into Claude's package cache, which an uninstall deletes.
-        static bool InsidePackage()
-        {
-            const int APPMODEL_ERROR_NO_PACKAGE = 15700;
-            int len = 0;
-            try { return GetCurrentPackageFullName(ref len, null) != APPMODEL_ERROR_NO_PACKAGE; }
-            catch { return false; }     // Windows 7: no package API, so no packages either
-        }
-
         [STAThread]
         public static int Main(string[] args)
         {
-            if (args.Length == 1 && args[0] == "--selftest") return SelfTest.Run();
+            var cli = Cli.Parse(args);
+            if (cli.SelfTest) return SelfTest.Run();
+            if (cli.Unregister) { Links.Unregister(); return 0; }
+            if (cli.InstallMachine || cli.UninstallMachine)
+            {
+                if (!Links.IsAdmin())
+                {
+                    MessageBox.Show("Run this as administrator: it writes to Program Files and the machine-wide registry.",
+                        "HydraClaude", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return 1;
+                }
+                var err = cli.InstallMachine ? Links.InstallMachine(Application.ExecutablePath) : Links.UninstallMachine();
+                if (err != null)
+                    MessageBox.Show(err, "HydraClaude", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return err == null ? 0 : 1;
+            }
 
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
-            if (InsidePackage())
+            // Links come first: one clicked inside Claude starts this process inside Claude's
+            // package, and forwarding a link creates nothing there.
+            if (cli.Url != null || cli.Web != null)
+            {
+                Store linkStore;
+                try { linkStore = Store.Load(); }
+                catch { linkStore = null; }
+                if (cli.Web != null) return OpenWeb(linkStore, cli.Web);
+                return linkStore == null ? 1 : OpenUrl(linkStore, cli.Url);
+            }
+
+            if (Cli.InsidePackage())
             {
                 MessageBox.Show("HydraClaude was started from inside the Claude app, so Windows would "
                     + "keep new profile folders inside Claude's own package, where uninstalling Claude "
                     + "deletes them.\n\nStart HydraClaude from the Start menu, the desktop or File Explorer instead.",
                     "HydraClaude", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return 1;
-            }
-
-            string profileArg = null;
-            bool forceGui = false;
-            foreach (var a in args)
-            {
-                if (string.IsNullOrEmpty(a)) continue;
-                if (a.Equals("--gui", StringComparison.OrdinalIgnoreCase)
-                    || a.Equals("/gui", StringComparison.OrdinalIgnoreCase)) { forceGui = true; continue; }
-                if (a.StartsWith("-") || a.StartsWith("/")) continue;
-                if (profileArg == null) profileArg = a.Trim();
             }
 
             Store store;
@@ -1011,7 +1165,10 @@ namespace HydraClaude
             }
 
             // The launch path stays deliberately thin: no window, no WMI, no theme work.
-            if (!forceGui && profileArg != null) return LaunchDirect(store, profileArg);
+            if (!cli.Gui && cli.Profile != null) return LaunchDirect(store, cli.Profile);
+
+            if (Links.Register(store.Config, Application.ExecutablePath))
+                try { store.Save(); } catch { }
 
             bool fresh;
             using (var single = new Mutex(true, "HydraClaude.Manager." + Environment.UserName, out fresh))
@@ -1027,6 +1184,74 @@ namespace HydraClaude
                 Application.Run(new MainForm(store, false));
                 return 0;
             }
+        }
+
+        // `HydraClaude.exe --open-url claude://...` - Windows calls this once HydraClaude is the
+        // claude:// handler. One profile open: it gets the link. Several: ask which.
+        static int OpenUrl(Store store, string url)
+        {
+            if (!url.StartsWith("claude:", StringComparison.OrdinalIgnoreCase)) return 1;
+            var targets = Links.Targets(store.Config.Profiles, RunningScan.Scan());
+            if (targets.Count == 0) return 1;
+            var p = targets.Count == 1 ? targets[0] : AskProfile(targets);
+            if (p == null) return 0;
+
+            var err = Launcher.Launch(p, Packaging.Resolve(store.Config), url);
+            if (!Cli.InsidePackage())
+                try { store.Save(); }
+                catch { }
+            if (err != null)
+            {
+                MessageBox.Show(err, "Claude - " + p.Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return 1;
+            }
+            return 0;
+        }
+
+        // `HydraClaude.exe --open-web https://...` - Windows calls this once HydraClaude handles
+        // web links. A link from a Claude profile that has a browser set opens there; every
+        // other link goes to the browser that was the default before.
+        static int OpenWeb(Store store, string url)
+        {
+            url = Browsers.CleanUrl(url);
+            if (url == null) return 1;
+            if (store != null)
+            {
+                var profiles = store.Config.Profiles;
+                var p = Links.SourceProfile(profiles, RunningScan.Windows(RunningScan.List()),
+                    RunningScan.ParentOf(System.Diagnostics.Process.GetCurrentProcess().Id));
+                if (p != null && !string.IsNullOrEmpty(p.Browser) && Browsers.Open(p.Browser, p.BrowserProfile, url))
+                    return 0;
+            }
+            if (Browsers.PassThrough(store == null ? null : store.Config.PassThroughProgId, url)) return 0;
+            MessageBox.Show("HydraClaude could not open this link in any browser:\n\n" + url,
+                "HydraClaude", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 1;
+        }
+
+        static ProfileEntry AskProfile(List<ProfileEntry> targets)
+        {
+            ProfileEntry chosen = null;
+            using (var f = new Form
+            {
+                Text = "Open Claude link in...", FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterScreen, MaximizeBox = false, MinimizeBox = false,
+                TopMost = true, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(12), Icon = Assets.Load(Assets.App, 32),
+            })
+            {
+                var list = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, Dock = DockStyle.Fill };
+                foreach (var t in targets)
+                {
+                    var p = t;
+                    var b = new Button { Text = p.Name, AutoSize = true, MinimumSize = new Size(260, 36) };
+                    b.Click += (s, e) => { chosen = p; f.Close(); };
+                    list.Controls.Add(b);
+                }
+                f.Controls.Add(list);
+                f.ShowDialog();
+            }
+            return chosen;
         }
 
         // `HydraClaude.exe <name>` - what the desktop shortcuts call. An unknown name is
